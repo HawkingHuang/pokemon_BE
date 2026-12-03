@@ -1,3 +1,4 @@
+using api.Constants;
 using api.Dtos.Team;
 using api.Extensions;
 using api.Interfaces;
@@ -11,11 +12,8 @@ namespace api.Controllers;
 [Route("api/teams")]
 [ApiController]
 [Authorize]
-public class TeamsController : ControllerBase
+public class TeamsController : ApiControllerBase
 {
-    private const string DuplicateNameMessage = "You already have a team with this name.";
-    private const string GroupsNotFoundMessage = "One or more groups were not found.";
-
     private readonly ITeamRepository _teamRepo;
     private readonly IGroupRepository _groupRepo;
 
@@ -37,7 +35,7 @@ public class TeamsController : ControllerBase
     public async Task<IActionResult> GetById([FromRoute] int id)
     {
         var team = await _teamRepo.GetByIdAsync(id, User.GetUserId());
-        if (team == null) return NotFound();
+        if (team == null) return NotFoundProblem(ErrorMessages.TeamNotFound);
 
         var teamDto = team.ToTeamDto();
         return Ok(teamDto);
@@ -48,10 +46,10 @@ public class TeamsController : ControllerBase
     {
         var userId = User.GetUserId();
         var name = request.Name.Trim();
-        if (await _teamRepo.NameExistsAsync(userId, name)) return Conflict(DuplicateNameMessage);
+        if (await _teamRepo.NameExistsAsync(userId, name)) return ConflictProblem(ErrorMessages.DuplicateTeamName);
 
         var groupIds = request.GroupIds.Distinct().ToList();
-        if (!await _groupRepo.AllExistAsync(groupIds, userId)) return NotFound(GroupsNotFoundMessage);
+        if (!await _groupRepo.AllExistAsync(groupIds, userId)) return NotFoundProblem(ErrorMessages.GroupsNotFound);
 
         var team = await _teamRepo.CreateAsync(new Team
         {
@@ -70,13 +68,13 @@ public class TeamsController : ControllerBase
     {
         var userId = User.GetUserId();
         var team = await _teamRepo.GetByIdAsync(id, userId);
-        if (team == null) return NotFound();
+        if (team == null) return NotFoundProblem(ErrorMessages.TeamNotFound);
 
         var name = request.Name.Trim();
-        if (await _teamRepo.NameExistsAsync(userId, name, excludeTeamId: id)) return Conflict(DuplicateNameMessage);
+        if (await _teamRepo.NameExistsAsync(userId, name, excludeTeamId: id)) return ConflictProblem(ErrorMessages.DuplicateTeamName);
 
         var groupIds = request.GroupIds.Distinct().ToList();
-        if (!await _groupRepo.AllExistAsync(groupIds, userId)) return NotFound(GroupsNotFoundMessage);
+        if (!await _groupRepo.AllExistAsync(groupIds, userId)) return NotFoundProblem(ErrorMessages.GroupsNotFound);
 
         await _teamRepo.UpdateAsync(team, name, request.PokemonIds.ToMembers(), groupIds.ToGroupTeams());
 
@@ -88,7 +86,7 @@ public class TeamsController : ControllerBase
     public async Task<IActionResult> Delete([FromRoute] int id)
     {
         var team = await _teamRepo.GetByIdAsync(id, User.GetUserId());
-        if (team == null) return NotFound();
+        if (team == null) return NotFoundProblem(ErrorMessages.TeamNotFound);
 
         await _teamRepo.DeleteAsync(team);
         return NoContent();

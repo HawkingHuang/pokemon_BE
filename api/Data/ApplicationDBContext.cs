@@ -16,9 +16,22 @@ public class ApplicationDBContext : IdentityDbContext<AppUser>
     public DbSet<Group> Groups => Set<Group>();
     public DbSet<GroupTeam> GroupTeams => Set<GroupTeam>();
 
+    protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+    {
+        // applies to every DateTime property, nullable ones included
+        configurationBuilder.Properties<DateTime>().HaveConversion<UtcDateTimeConverter>();
+    }
+
     protected override void OnModelCreating(ModelBuilder builder)
     {
         base.OnModelCreating(builder);
+
+        builder.Entity<AppUser>(entity =>
+        {
+            // RequireUniqueEmail only checks in code, so two registrations sent at the same time could both pass;
+            // the unique index rejects the second one
+            entity.HasIndex(u => u.NormalizedEmail).HasDatabaseName("EmailIndex").IsUnique();
+        });
 
         builder.Entity<RefreshToken>(entity =>
         {

@@ -6,7 +6,7 @@ public interface IRefreshTokenRepository
 {
     Task<RefreshToken?> GetByHashAsync(string tokenHash);
     Task CreateAsync(RefreshToken refreshToken);
-    Task RotateAsync(RefreshToken current, RefreshToken replacement);
+    Task<bool> RotateAsync(RefreshToken current, RefreshToken replacement);
     Task DeleteAsync(RefreshToken refreshToken);
     Task DeleteAllAsync(string appUserId);
 }

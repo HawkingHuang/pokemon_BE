@@ -16,6 +16,9 @@ var builder = WebApplication.CreateBuilder(args);
 // Add services to the container.
 
 builder.Services.AddControllers();
+// errors the framework writes itself (a missing or expired token, an unknown route, an unhandled exception)
+// also use the ProblemDetails format
+builder.Services.AddProblemDetails();
 // Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
 builder.Services.AddOpenApi(options =>
 {
@@ -80,7 +83,9 @@ builder.Services.AddAuthentication(options =>
         ValidateAudience = true,
         ValidAudience = builder.Configuration["JWT:Audience"],
         ValidateIssuerSigningKey = true,
-        IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtSigningKey))
+        IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtSigningKey)),
+        // this server both issues and checks the tokens, so there is no clock difference to allow for
+        ClockSkew = TimeSpan.Zero
     };
 });
 
@@ -98,6 +103,14 @@ if (app.Environment.IsDevelopment())
     app.MapOpenApi();
     app.MapScalarApiReference(options => options.EnablePersistentAuthentication());
 }
+else
+{
+    // development shows the detailed error page instead
+    app.UseExceptionHandler();
+}
+
+// error responses that have no body yet, such as the 401 for a missing or expired token, get a ProblemDetails body
+app.UseStatusCodePages();
 
 app.UseHttpsRedirection();
 

@@ -1,3 +1,4 @@
+using api.Constants;
 using api.Dtos.Account;
 using api.Extensions;
 using api.Interfaces;
@@ -5,12 +6,13 @@ using api.Models;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 
 namespace api.Controllers;
 
 [Route("api/account")]
 [ApiController]
-public class AccountController : ControllerBase
+public class AccountController : ApiControllerBase
 {
     private const string RefreshTokenCookie = "refreshToken";
     private static readonly TimeSpan RefreshTokenLifetime = TimeSpan.FromDays(7);
@@ -39,11 +41,12 @@ public class AccountController : ControllerBase
         var appUser = new AppUser
         {
             UserName = registerDto.UserName,
-            Email = registerDto.Email
+            // spaces around the email would let the same address pass the duplicate check
+            Email = registerDto.Email.Trim()
         };
 
-        var result = await _userManager.CreateAsync(appUser, registerDto.Password);
-        if (!result.Succeeded) return BadRequest(result.Errors);
+        var result = await CreateUserAsync(appUser, registerDto.Password);
+        if (!result.Succeeded) return IdentityErrorsProblem(result.Errors);
 
         var authResponseDto = await SignInAsync(appUser);
         return Ok(authResponseDto);
@@ -53,11 +56,11 @@ public class AccountController : ControllerBase
     public async Task<IActionResult> Login([FromBody] LoginDto loginDto)
     {
         var user = await _userManager.FindByNameAsync(loginDto.UserName);
-        if (user == null) return Unauthorized("Invalid username or password.");
+        if (user == null) return UnauthorizedProblem(ErrorMessages.InvalidCredentials);
 
         var result = await _signInManager.CheckPasswordSignInAsync(user, loginDto.Password, lockoutOnFailure: true);
-        if (result.IsLockedOut) return Unauthorized("Too many failed attempts. Try again in a few minutes.");
-        if (!result.Succeeded) return Unauthorized("Invalid username or password.");
+        if (result.IsLockedOut) return UnauthorizedProblem(ErrorMessages.LockedOut);
+        if (!result.Succeeded) return UnauthorizedProblem(ErrorMessages.InvalidCredentials);
 
         var authResponseDto = await SignInAsync(user);
         return Ok(authResponseDto);
@@ -79,28 +82,30 @@ public class AccountController : ControllerBase
     public async Task<IActionResult> Refresh()
     {
         var token = Request.Cookies[RefreshTokenCookie];
-        if (string.IsNullOrEmpty(token)) return Unauthorized();
+        if (string.IsNullOrEmpty(token)) return UnauthorizedProblem(ErrorMessages.LoginRequired);
 
         var stored = await _refreshTokenRepo.GetByHashAsync(_tokenService.HashRefreshToken(token));
-        if (stored == null || stored.ExpiresAt <= DateTime.UtcNow) return Unauthorized();
+        if (stored == null || stored.ExpiresAt <= DateTime.UtcNow) return UnauthorizedProblem(ErrorMessages.LoginRequired);
 
         if (stored.RevokedAt != null)
         {
             // rotated moments ago by a parallel request: the client retries with the newer cookie
-            if (DateTime.UtcNow - stored.RevokedAt.Value < ReuseGracePeriod) return Conflict();
+            if (DateTime.UtcNow - stored.RevokedAt.Value < ReuseGracePeriod) return ConflictProblem(ErrorMessages.RefreshTokenRotated);
 
             // an old rotated token came back, so it leaked: end every session of this user
             await _refreshTokenRepo.DeleteAllAsync(stored.AppUserId);
             DeleteRefreshTokenCookie();
-            return Unauthorized();
+            return UnauthorizedProblem(ErrorMessages.LoginRequired);
         }
 
         var user = await _userManager.FindByIdAsync(stored.AppUserId);
-        if (user == null) return Unauthorized();
+        if (user == null) return UnauthorizedProblem(ErrorMessages.LoginRequired);
 
         var newToken = _tokenService.CreateRefreshToken();
         var replacement = BuildRefreshToken(user.Id, newToken);
-        await _refreshTokenRepo.RotateAsync(stored, replacement);
+        // a parallel request rotated the same token first: same as the 409 above
+        if (!await _refreshTokenRepo.RotateAsync(stored, replacement)) return ConflictProblem(ErrorMessages.RefreshTokenRotated);
+
         SetRefreshTokenCookie(newToken, replacement.ExpiresAt);
 
         var authResponseDto = BuildAuthResponse(user);
@@ -120,6 +125,42 @@ public class AccountController : ControllerBase
         DeleteRefreshTokenCookie();
         return NoContent();
     }
+
+    // Identity checks for a taken username or email before inserting, but two registrations sent at the same time
+    // can both pass that check; the unique index then rejects the second insert, reported here as Identity would
+    private async Task<IdentityResult> CreateUserAsync(AppUser user, string password)
+    {
+        try
+        {
+            return await _userManager.CreateAsync(user, password);
+        }
+        catch (DbUpdateException)
+        {
+            var errors = new List<IdentityError>();
+            var describer = _userManager.ErrorDescriber;
+            if (await _userManager.FindByNameAsync(user.UserName!) != null) errors.Add(describer.DuplicateUserName(user.UserName!));
+            if (await _userManager.FindByEmailAsync(user.Email!) != null) errors.Add(describer.DuplicateEmail(user.Email!));
+            if (errors.Count == 0) throw;
+
+            return IdentityResult.Failed(errors.ToArray());
+        }
+    }
+
+    // same format as the automatic DTO validation errors: each message is listed under its field
+    private IActionResult IdentityErrorsProblem(IEnumerable<IdentityError> errors)
+    {
+        foreach (var error in errors) ModelState.AddModelError(FieldOf(error), error.Description);
+        return ValidationProblem();
+    }
+
+    // Identity's error codes name the field they belong to, e.g. DuplicateEmail, PasswordTooShort
+    private static string FieldOf(IdentityError error) => error.Code switch
+    {
+        nameof(IdentityErrorDescriber.DuplicateUserName) or nameof(IdentityErrorDescriber.InvalidUserName) => nameof(RegisterDto.UserName),
+        nameof(IdentityErrorDescriber.DuplicateEmail) or nameof(IdentityErrorDescriber.InvalidEmail) => nameof(RegisterDto.Email),
+        _ when error.Code.StartsWith("Password") => nameof(RegisterDto.Password),
+        _ => string.Empty
+    };
 
     private async Task<AuthResponseDto> SignInAsync(AppUser user)
     {
